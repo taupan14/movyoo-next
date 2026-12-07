@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * app/articles/manage/new/page.tsx — FILE BARU
+ * app/articles/manage/new/page.tsx — UPDATED (teks subjudul)
  */
 
 import { useEffect } from "react";
@@ -34,7 +34,7 @@ export default function NewArticlePage() {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gradient">Tulis Artikel Baru</h1>
         <p className="text-sm text-muted-foreground">
-          Isi form di bawah, lalu publish atau simpan sebagai draft
+          Isi form di bawah, lalu kirim untuk review atau simpan sebagai draft
         </p>
       </div>
       <ArticleForm />

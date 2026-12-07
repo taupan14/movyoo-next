@@ -1,11 +1,15 @@
-// app/api/rewards/redeem/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServer } from "@/lib/supabase-server";
 
+const KNOWN_ERRORS: Record<string, { status: number; message: string }> = {
+  reward_unavailable: { status: 409, message: "Reward tidak tersedia" },
+  out_of_stock: { status: 409, message: "Stok habis" },
+  insufficient_points: { status: 402, message: "Poin tidak cukup" },
+  no_progression: { status: 404, message: "Data progression tidak ditemukan" },
+};
+
 export async function POST(req: NextRequest) {
   const supabase = await createSupabaseServer();
-
-  // Cek auth user dari session cookie
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -24,73 +28,19 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Cek reward & stok
-  const { data: reward, error: rewardErr } = await supabase
-    .from("rewards")
-    .select("id, name, points_price, points_discount, stock, status")
-    .eq("id", reward_id)
-    .single();
+  const { data, error } = await supabase.rpc("redeem_reward", {
+    p_reward_id: reward_id,
+  });
 
-  if (rewardErr || !reward) {
-    return NextResponse.json(
-      { error: "Reward tidak ditemukan" },
-      { status: 404 },
-    );
-  }
-
-  if (reward.status === "out_of_stock" || reward.stock <= 0) {
-    return NextResponse.json({ error: "Stok habis" }, { status: 409 });
-  }
-
-  const pointsRequired = reward.points_discount ?? reward.points_price;
-
-  // Cek poin user dari user_progression
-  const { data: progression, error: progErr } = await supabase
-    .from("user_progression")
-    .select("points")
-    .eq("user_id", user.id)
-    .single();
-
-  if (progErr || !progression) {
-    return NextResponse.json(
-      { error: "Data progression tidak ditemukan" },
-      { status: 404 },
-    );
-  }
-
-  if (progression.points < pointsRequired) {
-    return NextResponse.json(
-      {
-        error: `Poin tidak cukup. Kamu punya ${progression.points.toLocaleString("id-ID")} pts, butuh ${pointsRequired.toLocaleString("id-ID")} pts.`,
-      },
-      { status: 402 },
-    );
-  }
-
-  // Kurangi poin di user_progression + kurangi stok + catat redemption
-  const [progRes, stockRes, redeemRes] = await Promise.all([
-    supabase
-      .from("user_progression")
-      .update({ points: progression.points - pointsRequired })
-      .eq("user_id", user.id),
-    supabase
-      .from("rewards")
-      .update({ stock: reward.stock - 1 })
-      .eq("id", reward_id),
-    supabase
-      .from("reward_redemptions")
-      .insert({
-        reward_id,
-        user_id: user.id,
-        points_spent: pointsRequired,
-        status: "pending",
-      })
-      .select()
-      .single(),
-  ]);
-
-  if (progRes.error || stockRes.error || redeemRes.error) {
-    console.error("[redeem]", progRes.error, stockRes.error, redeemRes.error);
+  if (error) {
+    const known = KNOWN_ERRORS[error.message];
+    if (known) {
+      return NextResponse.json(
+        { error: known.message },
+        { status: known.status },
+      );
+    }
+    console.error("[redeem]", error);
     return NextResponse.json(
       { error: "Gagal melakukan redeem" },
       { status: 500 },
@@ -99,9 +49,9 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     success: true,
-    redemption_id: redeemRes.data?.id,
-    points_spent: pointsRequired,
-    remaining_points: progression.points - pointsRequired,
-    message: `Berhasil redeem "${reward.name}"!`,
+    redemption_id: data.redemption_id,
+    points_spent: data.points_spent,
+    remaining_points: data.remaining_points,
+    message: `Berhasil redeem "${data.reward_name}"!`,
   });
 }

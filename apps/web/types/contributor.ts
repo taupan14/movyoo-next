@@ -1,7 +1,7 @@
 // types/contributor.ts — UPDATED
-// Tambahan: MediaSearchResult, ArticleMediaLink, field `media` di form & artikel
+// Perubahan: status "review", role super_admin, kolom alur review pada artikel.
 
-export type UserRole = "user" | "contributor" | "admin";
+export type UserRole = "user" | "contributor" | "admin" | "super_admin";
 
 export type ContributorRequestStatus = "pending" | "approved" | "rejected";
 
@@ -33,7 +33,10 @@ export interface AppNotification {
   created_at: string;
 }
 
-export type ArticleStatus = "draft" | "published";
+export type ArticleStatus = "draft" | "review" | "published";
+/** Status yang boleh dikirim kontributor dari form. Terbit hanya lewat review. */
+export type ArticleSubmitStatus = "draft" | "review";
+
 export type TopicType =
   | "genre"
   | "actor"
@@ -62,7 +65,11 @@ export interface ContributorArticle {
   created_at: string;
   updated_at: string;
   published_at: string | null;
-  media?: ArticleMediaLink[]; // ← tambahan: film/series yang ditautkan
+  submitted_at: string | null; // ← waktu dikirim ke review (acuan terbit otomatis 6 jam)
+  reviewed_at: string | null;
+  review_note: string | null; // ← catatan tim saat artikel dikembalikan ke draft
+  auto_published: boolean;
+  media?: ArticleMediaLink[];
 }
 
 // ── Movie/TV search & linking ────────────────────────────────────────────────
@@ -99,6 +106,6 @@ export interface ArticleFormInput {
   topic_value?: string;
   meta_title?: string;
   meta_desc?: string;
-  status: ArticleStatus;
-  media?: ArticleMediaLink[]; // ← tambahan
+  status: ArticleSubmitStatus;
+  media?: ArticleMediaLink[];
 }

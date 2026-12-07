@@ -1,0 +1,24 @@
+{
+  "name": "@movyoo/database",
+  "version": "0.0.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./service": "./src/service.ts",
+    "./types": "./src/types.ts"
+  },
+  "scripts": {
+    "gen:types": "npx supabase gen types typescript --project-id xlfchtwebtehpuiaqush --schema public > src/types.ts.tmp && mv src/types.ts.tmp src/types.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.10.3",
+    "@supabase/supabase-js": "^2.106.1",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@movyoo/config": "workspace:*",
+    "typescript": "5.2.2",
+    "@types/node": "20.6.2"
+  }
+}

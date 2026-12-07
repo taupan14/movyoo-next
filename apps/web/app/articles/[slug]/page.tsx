@@ -1,7 +1,13 @@
 /**
  * app/articles/[slug]/page.tsx — UPDATED
  *
- * Fix:
+ * Fix keamanan:
+ * - Isi artikel disanitasi di server (renderArticleBody) sebelum dikirim ke
+ *   komponen klien yang memakai dangerouslySetInnerHTML.
+ * - JSON-LD: karakter "<" di-escape agar teks seperti "</script>" pada judul /
+ *   ringkasan / meta tidak bisa menutup tag <script> (stored XSS).
+ *
+ * Sebelumnya:
  * - OG image lengkap (width/height/alt/type) → gambar muncul saat di-share
  * - Twitter Card metadata ditambahkan
  * - JSON-LD dilengkapi dengan image, url, author
@@ -12,6 +18,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ArticleDetailClient } from "@/components/articles/article-detail-client";
 import { fetchArticleBySlug, fetchRelatedArticles } from "@/lib/articles-db";
+import { renderArticleBody } from "@/lib/article-body";
 
 interface Props {
   params: { slug: string };
@@ -125,6 +132,9 @@ export default async function ArticleDetailPage({
     4,
   );
 
+  // Isi artikel (Markdown kontributor / HTML lama) → HTML aman
+  const safeArticle = { ...article, body: renderArticleBody(article.body) };
+
   const canonical = `${SITE_URL}/articles/${article.slug}`;
   const ogImageUrl = resolveImageUrl(article.cover_path, "w1280");
 
@@ -168,13 +178,16 @@ export default async function ArticleDetailPage({
       })) ?? [],
   };
 
+  // "<" di-escape supaya "</script>" di dalam data tidak menutup tag script
+  const jsonLdSafe = JSON.stringify(jsonLd).replace(/</g, "\\u003c");
+
   return (
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: jsonLdSafe }}
       />
-      <ArticleDetailClient article={article} related={related} />
+      <ArticleDetailClient article={safeArticle} related={related} />
     </>
   );
 }
