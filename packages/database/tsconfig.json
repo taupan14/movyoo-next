@@ -1,0 +1,4 @@
+{
+  "extends": "@movyoo/config/tsconfig/base.json",
+  "include": ["src"]
+}

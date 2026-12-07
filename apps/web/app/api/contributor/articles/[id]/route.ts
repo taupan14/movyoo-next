@@ -1,11 +1,29 @@
 // app/api/contributor/articles/[id]/route.ts — UPDATED
-// GET   → sertakan media (article_movies + article_tv) untuk prefill form edit
-// PATCH → kalau body.media dikirim, hapus link lama & insert ulang (replace penuh)
+// Alur: draft -> review -> published. Aturan utama dipaksa trigger DB;
+// route ini memberi pesan yang ramah dan menolak lebih awal.
+//   GET    → artikel milik sendiri + media (prefill form edit)
+//   PATCH  → draft: edit/kirim review | review: hanya tarik kembali ke draft
+//            | published: ditolak (perubahan oleh admin)
+//   DELETE → hanya draft/review
 
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServer } from "@/lib/supabase-server";
 import { moderateText, moderationMessage } from "@/lib/moderation";
+import { notifyArticleSubmitted } from "@/lib/notify-review";
 import type { ArticleFormInput, ArticleMediaLink } from "@/types/contributor";
+
+function friendlyDbError(message: string) {
+  if (message.includes("withdraw_first")) {
+    return {
+      status: 409,
+      error: "Artikel sedang direview. Tarik kembali ke draft untuk mengedit.",
+    };
+  }
+  if (message.includes("workflow_forbidden")) {
+    return { status: 403, error: "Perubahan status tidak diizinkan." };
+  }
+  return null;
+}
 
 async function saveMediaLinks(
   supabase: Awaited<ReturnType<typeof createSupabaseServer>>,
@@ -129,7 +147,7 @@ export async function PATCH(
   // Pastikan artikel ini memang miliknya
   const { data: existing } = await supabase
     .from("articles")
-    .select("id, author_id, status, published_at")
+    .select("id, status, title, title_en, excerpt, body, meta_title, meta_desc")
     .eq("id", params.id)
     .eq("author_id", user.id)
     .maybeSingle();
@@ -141,16 +159,73 @@ export async function PATCH(
     );
 
   const body = (await req.json()) as Partial<ArticleFormInput>;
-  const wantsPublish = body.status === "published";
 
-  if (wantsPublish) {
+  // Masa transisi: klien lama mengirim "published" → dianggap "review".
+  const rawStatus = body.status as string | undefined;
+  const nextStatus: "draft" | "review" | undefined =
+    rawStatus === "review" || rawStatus === "published"
+      ? "review"
+      : rawStatus === "draft"
+        ? "draft"
+        : undefined;
+
+  if (existing.status === "published") {
+    return NextResponse.json(
+      { error: "Artikel sudah terbit. Perubahan dilakukan oleh tim Movyoo." },
+      { status: 403 },
+    );
+  }
+
+  // Sedang direview: satu-satunya aksi yang boleh adalah menarik kembali ke draft.
+  if (existing.status === "review") {
+    if (nextStatus !== "draft") {
+      return NextResponse.json(
+        {
+          error:
+            "Artikel sedang direview. Tarik kembali ke draft untuk mengedit.",
+        },
+        { status: 409 },
+      );
+    }
+    const { data, error } = await supabase
+      .from("articles")
+      .update({ status: "draft" })
+      .eq("id", params.id)
+      .eq("author_id", user.id)
+      .select("*")
+      .single();
+    if (error) {
+      const friendly = friendlyDbError(error.message);
+      return NextResponse.json(
+        { error: friendly?.error ?? error.message },
+        { status: friendly?.status ?? 400 },
+      );
+    }
+    return NextResponse.json({ article: data });
+  }
+
+  // existing.status === "draft"
+  if (nextStatus === "review") {
+    // Moderasi atas isi efektif (nilai baru, atau nilai tersimpan jika tidak dikirim)
+    const eff = (v: string | undefined, cur: string | null) =>
+      v !== undefined ? v : (cur ?? undefined);
+    const title = eff(body.title, existing.title);
+    const text = eff(body.body, existing.body);
+
+    if (!title?.trim() || !text?.trim()) {
+      return NextResponse.json(
+        { error: "Judul dan isi artikel wajib diisi" },
+        { status: 400 },
+      );
+    }
+
     const modResult = moderateText(
-      body.title,
-      body.title_en,
-      body.excerpt,
-      body.body,
-      body.meta_title,
-      body.meta_desc,
+      title,
+      eff(body.title_en, existing.title_en),
+      eff(body.excerpt, existing.excerpt),
+      text,
+      eff(body.meta_title, existing.meta_title),
+      eff(body.meta_desc, existing.meta_desc),
     );
     if (!modResult.passed) {
       return NextResponse.json(
@@ -187,25 +262,35 @@ export async function PATCH(
       ...(body.topic_value !== undefined
         ? { topic_value: body.topic_value?.trim() || null }
         : {}),
-      ...(body.status !== undefined ? { status: body.status } : {}),
-      ...(wantsPublish && !existing.published_at
-        ? { published_at: new Date().toISOString() }
-        : {}),
+      ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     })
     .eq("id", params.id)
     .eq("author_id", user.id)
     .select("*")
     .single();
 
-  if (error)
-    return NextResponse.json({ error: error.message }, { status: 400 });
+  if (error) {
+    const friendly = friendlyDbError(error.message);
+    return NextResponse.json(
+      { error: friendly?.error ?? error.message },
+      { status: friendly?.status ?? 400 },
+    );
+  }
 
+  // Link film/series hanya boleh berubah saat draft (kita sudah di cabang draft)
   try {
     await saveMediaLinks(supabase, Number(params.id), body.media);
   } catch (linkError) {
     console.error(
       "[contributor/articles PATCH] gagal sync media link:",
       linkError,
+    );
+  }
+
+  if (nextStatus === "review") {
+    await notifyArticleSubmitted(
+      { id: data.id, title: data.title, slug: data.slug },
+      user.email,
     );
   }
 
@@ -223,14 +308,45 @@ export async function DELETE(
   if (!user)
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { error } = await supabase
+  const { data: existing } = await supabase
+    .from("articles")
+    .select("id, status")
+    .eq("id", params.id)
+    .eq("author_id", user.id)
+    .maybeSingle();
+
+  if (!existing)
+    return NextResponse.json(
+      { error: "Artikel tidak ditemukan" },
+      { status: 404 },
+    );
+  if (existing.status === "published") {
+    return NextResponse.json(
+      { error: "Artikel yang sudah terbit tidak bisa dihapus." },
+      { status: 403 },
+    );
+  }
+
+  // Bersihkan tautan film/series dulu (FK tanpa cascade)
+  await supabase.from("article_movies").delete().eq("article_id", existing.id);
+  await supabase.from("article_tv").delete().eq("article_id", existing.id);
+
+  // .select("id") agar terdeteksi jika RLS menolak (0 baris terhapus tanpa error)
+  const { data: deleted, error } = await supabase
     .from("articles")
     .delete()
     .eq("id", params.id)
-    .eq("author_id", user.id);
+    .eq("author_id", user.id)
+    .select("id");
 
   if (error)
     return NextResponse.json({ error: error.message }, { status: 400 });
+  if (!deleted?.length) {
+    return NextResponse.json(
+      { error: "Artikel tidak bisa dihapus." },
+      { status: 403 },
+    );
+  }
 
   return NextResponse.json({ ok: true });
 }

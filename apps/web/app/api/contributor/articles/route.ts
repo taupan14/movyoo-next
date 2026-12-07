@@ -1,9 +1,11 @@
 // app/api/contributor/articles/route.ts — UPDATED
-// Tambahan: insert ke article_movies / article_tv setelah artikel dibuat
+// Alur: draft -> review -> published (terbit otomatis 6 jam oleh pg_cron).
+// Kontributor tidak bisa menerbitkan langsung; aturan dipaksa oleh trigger DB.
 
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServer } from "@/lib/supabase-server";
 import { moderateText, moderationMessage } from "@/lib/moderation";
+import { notifyArticleSubmitted } from "@/lib/notify-review";
 import type { ArticleFormInput } from "@/types/contributor";
 
 function slugify(text: string): string {
@@ -31,8 +33,9 @@ async function ensureContributor(
     .eq("id", user.id)
     .maybeSingle();
 
-  const isContributor =
-    profile?.role === "contributor" || profile?.role === "admin";
+  const isContributor = ["contributor", "admin", "super_admin"].includes(
+    profile?.role ?? "",
+  );
   return { user, isContributor };
 }
 
@@ -108,9 +111,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const wantsPublish = body.status === "published";
+  const wantsReview = body.status === "review";
 
-  if (wantsPublish) {
+  // Moderasi dijalankan saat dikirim ke review, karena artikel bisa
+  // terbit otomatis tanpa dilihat manusia.
+  if (wantsReview) {
     const modResult = moderateText(
       body.title,
       body.title_en,
@@ -142,8 +147,6 @@ export async function POST(req: NextRequest) {
     slug = `${baseSlug}-${suffix}`;
   }
 
-  const now = new Date().toISOString();
-
   const { data, error } = await supabase
     .from("articles")
     .insert({
@@ -154,14 +157,13 @@ export async function POST(req: NextRequest) {
       body: body.body,
       cover_path: body.cover_path || null,
       lang: body.lang || "id",
-      status: wantsPublish ? "published" : "draft",
+      status: wantsReview ? "review" : "draft",
       source: "contributor",
       meta_title: body.meta_title?.trim() || null,
       meta_desc: body.meta_desc?.trim() || null,
       topic_type: body.topic_type || null,
       topic_value: body.topic_value?.trim() || null,
       author_id: user.id,
-      published_at: wantsPublish ? now : null,
     })
     .select("*")
     .single();
@@ -176,6 +178,13 @@ export async function POST(req: NextRequest) {
     console.error(
       "[contributor/articles POST] gagal simpan media link:",
       linkError,
+    );
+  }
+
+  if (wantsReview) {
+    await notifyArticleSubmitted(
+      { id: data.id, title: data.title, slug: data.slug },
+      user.email,
     );
   }
 

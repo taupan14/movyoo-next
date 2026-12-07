@@ -1,4 +1,4 @@
-// app/api/contributor/request/route.ts — FILE BARU
+// app/api/contributor/request/route.ts — UPDATED (super_admin ikut dianggap sudah kontributor)
 //
 // GET  → status pengajuan kontributor terbaru milik user + role saat ini
 // POST → buat pengajuan baru (body: { reason?: string })
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     .eq("id", user.id)
     .maybeSingle();
 
-  if (profile?.role === "contributor" || profile?.role === "admin") {
+  if (["contributor", "admin", "super_admin"].includes(profile?.role ?? "")) {
     return NextResponse.json(
       { error: "Kamu sudah menjadi kontributor" },
       { status: 400 },
